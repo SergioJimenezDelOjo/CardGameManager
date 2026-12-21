@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mesa de mazos</title>
+<style>
+:root{color-scheme:dark;--f:#14352c;--p:#1d473b;--t:#eef2e6;--g:#d9b45b;--r:#e8877a}
+body{margin:0;background:var(--f);color:var(--t);font:15px/1.5 "Trebuchet MS",sans-serif;padding:16px}
+h1,h2,h3{font-family:Georgia,serif;margin:12px 0 6px}
+button,select,input,textarea{font:inherit;padding:6px 10px;border-radius:6px;border:1px solid var(--g);background:var(--p);color:var(--t)}
+button{cursor:pointer}button.on{background:var(--g);color:var(--f)}
+textarea,#url{width:100%;box-sizing:border-box}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;align-items:center}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+img{width:100%;border-radius:8px;display:block}.c{position:relative}.c b{position:absolute;top:4px;left:4px;background:#000c;padding:0 6px;border-radius:4px}
+.zone{background:var(--p);border-radius:10px;padding:8px;margin:8px 0;min-height:60px;display:flex;flex-wrap:wrap;gap:6px}
+.zone>div{width:95px;cursor:pointer}.zone>.tap{transform:rotate(90deg);margin:0 18px}.zone>.sel{outline:3px solid var(--g);border-radius:8px}
+.bars{display:flex;gap:6px;align-items:end;height:130px}.bars div{width:34px;text-align:center}.bars i{display:block;background:var(--g)}
+.bad{color:var(--r)}
+</style></head><body>
+<h1>Mesa de mazos</h1>
+<input id="url" placeholder="Enlace de Moxfield o Archidekt">
+<textarea id="txt" rows="7" placeholder="O pega la lista:&#10;Commander&#10;1 Atraxa, Praetors' Voice&#10;&#10;Deck&#10;1 Sol Ring"></textarea>
+<div class="row">
+<select id="fmt"><option>commander<option>standard<option>pioneer<option>modern<option>legacy<option>pauper</select>
+<button onclick="load()">Cargar mazo</button><button onclick="lang()" id="lg">Cartas: inglés</button><span id="msg" role="status"></span></div>
+<nav class="row" id="nav"></nav><main id="view"></main>
+<script>
+const $=i=>document.getElementById(i),API='https://api.scryfall.com',wait=ms=>new Promise(r=>setTimeout(r,ms));
+let deck=[],es=false,tab='Cartas',G=null,sel=null,flt='';
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const say=s=>$('msg').textContent=s;
+const txt=c=>c.oracle_text||(c.card_faces||[]).map(f=>f.oracle_text).join('\n');
+const img=c=>(es&&c.esImg)||c.image_uris?.normal||c.card_faces?.[0].image_uris?.normal;
+const name=c=>es&&c.esName||c.name;
+const land=c=>/Land/.test(c.type_line.split('//')[0]);
+async function api(path,opt){await wait(550);const r=await fetch(API+path,opt);if(!r.ok)throw Error(r.status);return r.json()}
+
+async function fromUrl(u){
+ let m;
+ if(m=u.match(/moxfield\.com\/decks\/([\w-]+)/)){
+  const d=await(await fetch('https://api2.moxfield.com/v3/decks/all/'+m[1])).json();
+  return ['commanders','mainboard'].map(b=>(b=='commanders'?'Commander\n':'Deck\n')+Object.values(d.boards[b].cards).map(x=>x.quantity+' '+x.card.name).join('\n')).join('\n')}
+ if(m=u.match(/archidekt\.com\/decks\/(\d+)/)){
+  const d=await(await fetch(`https://archidekt.com/api/decks/${m[1]}/`)).json();
+  const L=a=>d.cards.filter(x=>!/Maybe|Side/i.test(x.categories)&&/Commander/.test(x.categories)==a).map(x=>x.quantity+' '+x.card.oracleCard.name).join('\n');
+  return 'Commander\n'+L(true)+'\nDeck\n'+L(false)}
+ throw Error('enlace')}
+
+async function load(){
+ let t=$('txt').value.trim(),u=$('url').value.trim();
+ if(u){say('Probando enlace…');try{t=await fromUrl(u);$('txt').value=t}catch(e){say('El enlace no deja entrar. En tu app: Exportar → copiar texto → pégalo abajo.');if(!t)return}}
+ const want=[];let cmd=false,skip=false;
+ for(let l of t.split('\n')){l=l.trim();
+  if(/^(commander|comandante)s?:?$/i.test(l)){cmd=true;skip=false;continue}
+  if(/^(deck|mainboard|mazo):?$/i.test(l)||!l){cmd=false;if(l)skip=false;continue}
+  if(/^(sideboard|maybeboard|considering|tokens)/i.test(l)){skip=true;continue}
+  const m=l.match(/^(?:(\d+)x?\s+)?(.+?)(?:\s+\([\w-]+\).*)?(?:\s+\*\w+\*)?$/);
+  if(m&&!skip&&!l.startsWith('//'))want.push({q:+m[1]||1,n:m[2].split(/ \/\/? /)[0],cmd})}
+ if(!want.length)return say('No veo cartas. Pega una por línea: 1 Sol Ring');
+ say('Buscando cartas…');
+ try{const found=[],miss=[];
+  for(let i=0;i<want.length;i+=75){
+   const r=await api('/cards/collection',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({identifiers:want.slice(i,i+75).map(w=>({name:w.n}))})});
+   found.push(...r.data);miss.push(...r.not_found.map(x=>x.name))}
+  deck=[];for(const w of want){const n=w.n.toLowerCase(),c=found.find(c=>c.name.toLowerCase().split(' // ')[0]==n||c.name.toLowerCase()==n);if(c)deck.push({...c,q:w.q,cmd:w.cmd})}
+  say(miss.length?'No encontradas: '+miss.join(', '):'Mazo cargado.');
+  G=null;if(es)await spanish();render()
+ }catch(e){say('Scryfall no responde ('+e.message+'). Abre el archivo en tu navegador y reintenta.')}}
+
+async function spanish(){
+ const p=deck.filter(c=>!c.tried);
+ for(let i=0;i<p.length;i+=12){const g=p.slice(i,i+12);say('Buscando en español…');
+  try{const q='lang:es ('+g.map(c=>`!"${c.name}"`).join(' or ')+')';
+   const r=await api('/cards/search?q='+encodeURIComponent(q));
+   for(const x of r.data){const c=g.find(c=>c.oracle_id==x.oracle_id);if(c){c.esName=x.printed_name||x.card_faces?.[0].printed_name;c.esImg=x.image_uris?.normal||x.card_faces?.[0].image_uris?.normal}}}catch(e){}
+  g.forEach(c=>c.tried=true)}
+ say('Listo. Sin versión española: sale en inglés.')}
+async function lang(){es=!es;$('lg').textContent='Cartas: '+(es?'español':'inglés');if(es)await spanish();render()}
+
+const ROLES={'Maná extra':[c=>!land(c)&&/add \{|add .*mana|search your library for .*land/i.test(txt(c)),'otag:ramp',10],
+'Robo':[c=>/draws? (a|two|three|four|x|that many)? ?cards?/i.test(txt(c)),'otag:draw',10],
+'Quitar amenazas':[c=>/(destroy|exile) target|damage to (any target|target creature)|counter target/i.test(txt(c)),'otag:removal',8],
+'Limpiamesas':[c=>/(destroy|exile) all|all creatures get -|damage to each creature/i.test(txt(c)),'otag:board-wipe',3]};
+const THEMES={'Fichas':[/create[^.]*token/i,'o:create o:token'],'Contadores +1/+1':[/\+1\/\+1 counter|proliferate/i,'o:"+1/+1 counter"'],
+'Cementerio':[/from (your|a) graveyard|\bmill/i,'o:"from your graveyard"'],'Sacrificio':[/sacrifice (a|an|another)|dies/i,'o:"sacrifice a"'],
+'Vidas':[/gains? [^.]*life|lifelink/i,'o:"gain life"'],'Artefactos':[/artifacts? (you control|spell)/i,'o:"artifacts you control"'],
+'Encantamientos':[/enchantments? (you control|spell)|constellation/i,'o:enchantment'],'Instantáneos y conjuros':[/instant or sorcery|magecraft|prowess/i,'o:"instant or sorcery"'],'Tierras':[/landfall|land you control enters/i,'o:landfall']};
+const total=()=>deck.reduce((s,c)=>s+c.q,0),count=f=>deck.filter(f).reduce((s,c)=>s+c.q,0);
+function tribes(){const t={};deck.forEach(c=>{if(/Creature/.test(c.type_line))(c.type_line.split('—')[1]||'').split('//')[0].trim().split(' ').forEach(k=>k&&(t[k]=(t[k]||0)+c.q))});return Object.entries(t).sort((a,b)=>b[1]-a[1]).filter(x=>x[1]>=8).slice(0,2)}
+const card=(c,extra='')=>`<div class="c"><img src="${img(c)}" alt="${esc(name(c))}" title="${esc(name(c))}">${extra}</div>`;
+
+function analysis(){
+ const edh=$('fmt').value=='commander',k=edh?1:.4,nl=deck.filter(c=>!land(c)),lands=count(land),n=total();
+ const avg=nl.reduce((s,c)=>s+c.cmc*c.q,0)/(count(c=>!land(c))||1),curve=[0,1,2,3,4,5,6,7].map(v=>count(c=>!land(c)&&Math.min(7,Math.floor(c.cmc))==v)),max=Math.max(1,...curve);
+ const th=Object.entries(THEMES).map(([t,[re,q]])=>({t,q,l:deck.filter(c=>re.test(txt(c)))})).filter(x=>x.l.length>=(edh?6:3)).sort((a,b)=>b.l.length-a.l.length).slice(0,4);
+ const weak=[],illegal=deck.filter(c=>!['legal','restricted'].includes(c.legalities[$('fmt').value]));
+ if(edh?n!=100:n<60)weak.push(`Tienes ${n} cartas; ${edh?'deben ser 100':'mínimo 60'}.`);
+ if(illegal.length)weak.push('No legales: '+illegal.map(name).join(', '));
+ const ci=new Set(deck.filter(c=>c.cmd).flatMap(c=>c.color_identity));
+ if(edh&&!deck.some(c=>c.cmd))weak.push('Sin comandante marcado. Márcalo en Cartas.');
+ else if(edh){const o=deck.filter(c=>c.color_identity.some(x=>!ci.has(x)));if(o.length)weak.push('Fuera de color: '+o.map(name).join(', '))}
+ const ideal=Math.round(n*(edh?.37:.4));if(lands<ideal-2)weak.push(`Pocas tierras: ${lands}. Apunta a ~${ideal}.`);if(lands>ideal+3)weak.push(`Muchas tierras: ${lands}. Apunta a ~${ideal}.`);
+ if(avg>3.4)weak.push('Mazo caro y lento. Cambia cartas de 6+ por baratas.');
+ const roles=Object.entries(ROLES).map(([r,[f,q,goal]])=>{const have=count(f),need=Math.round(goal*k);if(have<need)weak.push(`${r}: ${have} de ~${need}.`);return `<li>${r}: ${have} (guía ~${need}) <button onclick="suggest('${q}')">Ver opciones</button></li>`});
+ return `<h2>Curva (media ${avg.toFixed(2)})</h2><div class="bars">${curve.map((v,i)=>`<div>${v}<i style="height:${v/max*90}px"></i>${i==7?'7+':i}</div>`).join('')}</div>
+ <h2>Sinergias</h2><ul>${th.map(x=>`<li><b>${x.t}</b>: ${x.l.map(c=>esc(name(c))).join(', ')} <button onclick='suggest(${JSON.stringify(x.q).replace(/'/g,'&#39;')})'>Más así</button></li>`).join('')}${tribes().map(([t,v])=>`<li>Tribu ${t}: ${v} criaturas</li>`).join('')||''}${th.length?'':'<li>No veo tema claro. Elige un plan y refuérzalo.</li>'}</ul>
+ <h2>Debilidades y mejoras</h2><ul class="bad">${weak.map(w=>`<li>${esc(w)}</li>`).join('')||'<li>Nada grave según las reglas.</li>'}</ul><ul>${roles.join('')}</ul><div id="sug" class="grid"></div>
+ <div class="row"><button onclick="ai()">Copiar mazo para preguntar a una IA</button></div>`}
+
+async function suggest(q,max){
+ const box=$('sug');box.textContent='Buscando…';
+ const ci=[...new Set(deck.flatMap(c=>c.color_identity))].join('')||'c';
+ try{const r=await api('/cards/search?order=edhrec&q='+encodeURIComponent(`${q} id<=${ci} f:${$('fmt').value} -t:land${max!=null?' cmc<='+max:''}`));
+  const list=r.data.filter(x=>!deck.some(c=>c.oracle_id==x.oracle_id)).slice(0,8);window.S=list;
+  box.innerHTML=list.map((c,i)=>card(c,`<button onclick="add(S[${i}])">Añadir</button>`)).join('');box.scrollIntoView()
+ }catch(e){box.textContent='Sin resultados.'}}
+function swap(i){const c=deck[i],r=Object.values(ROLES).find(x=>x[0](c));
+ const q=r?r[1]:'t:'+c.type_line.split('—')[0].trim().split(' ').pop();tab='Análisis';render();suggest(q,c.cmc)}
+async function add(c){const o=deck.find(x=>x.oracle_id==c.oracle_id);if(o)o.q++;else deck.push({...c,q:1});G=null;say('Añadida: '+c.name);if(es)await spanish();render()}
+async function addName(){try{add(await api('/cards/named?fuzzy='+encodeURIComponent($('new').value)))}catch(e){say('No encuentro esa carta. Usa el nombre en inglés.')}}
+function del(i){if(--deck[i].q<1)deck.splice(i,1);G=null;render()}
+function list(){const f=a=>deck.filter(c=>!!c.cmd==a).map(c=>c.q+' '+c.name).join('\n');return 'Commander\n'+f(true)+'\n\nDeck\n'+f(false)}
+function ai(){const s=`Analiza este mazo de ${$('fmt').value}. Dime sinergias, debilidades, mejoras y sustitutos baratos:\n\n${list()}`;navigator.clipboard.writeText(s).then(()=>say('Copiado. Pégalo en tu IA.'),()=>{$('txt').value=s;say('Copia el texto del cuadro.')})}
+
+function start(mull){const all=deck.flatMap(c=>Array.from({length:c.q},()=>({c})));
+ const L=all.filter(x=>!x.c.cmd);for(let i=L.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[L[i],L[j]]=[L[j],L[i]]}
+ G={Mano:L.splice(0,7),Mesa:[],Comandante:all.filter(x=>x.c.cmd),Cementerio:[],Exilio:[],Biblioteca:L,vida:$('fmt').value=='commander'?40:20,turno:1,mull:mull||0};sel=null;render()}
+function draw(){const x=G.Biblioteca.shift();if(x)G.Mano.push(x);render()}
+function turn(){G.turno++;G.Mesa.forEach(x=>x.tap=false);draw()}
+function pick(z,i){const x=G[z][i];if(sel==x&&z=='Mesa')x.tap=!x.tap;sel=x;render()}
+function move(to){for(const z of ['Mano','Mesa','Comandante','Cementerio','Exilio','Biblioteca']){const i=G[z].indexOf(sel);if(i>=0){G[z].splice(i,1);sel.tap=false;G[to].push(sel);break}}sel=null;render()}
+function table(){if(!G)return '<button onclick="start()">Barajar y robar 7</button>';
+ const btn=(t,f)=>`<button onclick="${f}">${t}</button>`;
+ return `<div class="row">Turno ${G.turno}, vida ${G.vida}, biblioteca ${G.Biblioteca.length}, mulligans ${G.mull}${btn('−1 vida','G.vida--;render()')}${btn('+1 vida','G.vida++;render()')}${btn('Robar','draw()')}${btn('Pasar turno','turn()')}${btn('Mulligan','start(G.mull+1)')}${btn('Reiniciar','start()')}</div>
+ <p>Toca carta y elige destino. Toca otra vez en la mesa para girar.</p><div class="row">${['Mano','Mesa','Cementerio','Exilio','Comandante','Biblioteca'].map(z=>sel?btn('A '+z.toLowerCase(),`move('${z}')`):'').join('')}</div>
+ ${['Mesa','Mano','Comandante','Cementerio','Exilio'].map(z=>`<h3>${z}</h3><div class="zone">${G[z].map((x,i)=>`<div class="${x.tap?'tap':''} ${sel==x?'sel':''}" onclick="pick('${z}',${i})">${card(x.c)}</div>`).join('')}</div>`).join('')}`}
+
+function cards(){return `<div class="row"><input id="new" placeholder="Añadir carta (nombre)"><button onclick="addName()">Añadir</button><input placeholder="Filtrar: nombre, tipo, texto" value="${esc(flt)}" onchange="flt=this.value;render()"></div><div class="grid">${
+ deck.map((c,i)=>[c,i]).filter(([c])=>(name(c)+c.name+c.type_line+txt(c)).toLowerCase().includes(flt.toLowerCase())).sort((a,b)=>a[0].cmc-b[0].cmc).map(([c,i])=>`<div>${card(c,`<b>${c.q}×${c.cmd?' ★':''}</b>`)}<button onclick="del(${i})">Quitar</button> <button onclick="swap(${i})">Sustitutos</button> <button title="Marcar comandante" onclick="deck[${i}].cmd=!deck[${i}].cmd;G=null;render()">★</button></div>`).join('')}</div>`}
+function render(){if(!deck.length)return;
+ $('nav').innerHTML=['Cartas','Análisis','Probar'].map(t=>`<button class="${t==tab?'on':''}" onclick="tab='${t}';render()">${t}</button>`).join('')+`<span>${total()} cartas</span>`;
+ $('view').innerHTML=tab=='Cartas'?cards():tab=='Análisis'?analysis():table();
+ try{localStorage.mazo=list()}catch(e){}}
+$('fmt').onchange=()=>{G=null;render()};
+try{$('txt').value=localStorage.mazo||''}catch(e){}
+</script></body></html>
