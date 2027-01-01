@@ -14,17 +14,53 @@ img{width:100%;border-radius:8px;display:block}.c{position:relative}.c b{positio
 .zone>div{width:95px;cursor:pointer}.zone>.tap{transform:rotate(90deg);margin:0 18px}.zone>.sel{outline:3px solid var(--g);border-radius:8px}
 .bars{display:flex;gap:6px;align-items:end;height:130px}.bars div{width:34px;text-align:center}.bars i{display:block;background:var(--g)}
 .bad{color:var(--r)}
+.panel{background:var(--p);border:1px solid var(--g);border-radius:10px;padding:10px;margin:10px 0}
+.saved{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-top:1px solid #ffffff33;padding:8px 0}
+.saved b{margin-right:auto}.muted{opacity:.8;font-size:.92em}
 </style></head><body>
 <h1>Mesa de mazos</h1>
+<section class="panel" aria-labelledby="accountTitle">
+<h2 id="accountTitle">Mi cuenta y mis mazos</h2>
+<p id="authState" class="muted">Comprobando sesión…</p>
+<div class="row" id="authForm">
+<input id="email" type="email" autocomplete="email" placeholder="Correo">
+<input id="password" type="password" autocomplete="current-password" placeholder="Contraseña">
+<button onclick="signIn()">Entrar</button>
+<button onclick="signUp()">Crear cuenta</button>
+<button onclick="oauth('google')">Entrar con Google</button>
+</div>
+<div class="row" id="authActions" hidden>
+<button onclick="signOut()">Cerrar sesión</button>
+</div>
+<p id="cryptoState" class="muted">Cifrado bloqueado. Los mazos guardados se cifran en tu navegador antes de subir a Firebase.</p>
+<div class="row" id="cryptoForm">
+<input id="passphrase" type="password" autocomplete="current-password" placeholder="Frase de cifrado">
+<input id="passphrase2" type="password" autocomplete="new-password" placeholder="Repetir si es la primera vez">
+<button onclick="unlockCrypto()">Desbloquear cifrado</button>
+<button onclick="lockCrypto()">Bloquear</button>
+</div>
+<p class="muted">Si olvidas la frase de cifrado, nadie puede recuperar los mazos, ni Firebase ni yo. Guárdala en tu gestor de contraseñas.</p>
+<div class="row">
+<input id="deckName" placeholder="Nombre del mazo">
+<button onclick="saveDeck(false)">Guardar mazo</button>
+<button onclick="saveDeck(true)">Guardar como nuevo</button>
+<button onclick="newDeck()">Mazo nuevo</button>
+</div>
+<div id="savedDecks"></div>
+</section>
 <input id="url" placeholder="Enlace de Moxfield o Archidekt">
 <textarea id="txt" rows="7" placeholder="O pega la lista:&#10;Commander&#10;1 Atraxa, Praetors' Voice&#10;&#10;Deck&#10;1 Sol Ring"></textarea>
 <div class="row">
 <select id="fmt"><option>commander<option>standard<option>pioneer<option>modern<option>legacy<option>pauper</select>
 <button onclick="load()">Cargar mazo</button><button onclick="lang()" id="lg">Cartas: inglés</button><span id="msg" role="status"></span></div>
 <nav class="row" id="nav"></nav><main id="view"></main>
+<script src="config.js"></script>
 <script>
 const $=i=>document.getElementById(i),API='https://api.scryfall.com',wait=ms=>new Promise(r=>setTimeout(r,ms));
 let deck=[],es=false,tab='Cartas',G=null,sel=null,flt='';
+let fb=null,user=null,saved=[],currentDeckId=null,cryptoKey=null,cryptoMeta=null;
+const cfg=window.CARD_GAME_MANAGER_CONFIG||{};
+const cloudConfigured=()=>Boolean(cfg.firebase?.apiKey&&cfg.firebase?.projectId);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const say=s=>$('msg').textContent=s;
 const txt=c=>c.oracle_text||(c.card_faces||[]).map(f=>f.oracle_text).join('\n');
@@ -32,6 +68,166 @@ const img=c=>(es&&c.esImg)||c.image_uris?.normal||c.card_faces?.[0].image_uris?.
 const name=c=>es&&c.esName||c.name;
 const land=c=>/Land/.test(c.type_line.split('//')[0]);
 async function api(path,opt){await wait(550);const r=await fetch(API+path,opt);if(!r.ok)throw Error(r.status);return r.json()}
+
+function localDecks(){try{return JSON.parse(localStorage.cg_decks||'[]')}catch(e){return[]}}
+function setLocalDecks(rows){try{localStorage.cg_decks=JSON.stringify(rows)}catch(e){}}
+const b64=buf=>{const a=new Uint8Array(buf);let out='';for(let i=0;i<a.length;i+=8192)out+=String.fromCharCode(...a.subarray(i,i+8192));return btoa(out)};
+const unb64=str=>Uint8Array.from(atob(str),c=>c.charCodeAt(0));
+async function deriveKey(passphrase,salt){
+ const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(passphrase),'PBKDF2',false,['deriveKey']);
+ return crypto.subtle.deriveKey({name:'PBKDF2',salt:unb64(salt),iterations:600000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
+async function encryptText(key,text){
+ const iv=crypto.getRandomValues(new Uint8Array(12));
+ const data=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(text));
+ return {iv:b64(iv),data:b64(data)}}
+async function decryptText(key,box){
+ const data=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(box.iv)},key,unb64(box.data));
+ return new TextDecoder().decode(data)}
+async function loadCryptoMeta(){
+ if(fb&&user){
+  const snap=await fb.fs.getDoc(fb.fs.doc(fb.db,'CardGameManager',user.uid));
+  cryptoMeta=snap.exists()?snap.data().crypto||null:null;
+ }else{
+  try{cryptoMeta=JSON.parse(localStorage.cg_crypto||'null')}catch(e){cryptoMeta=null}
+ }
+ renderCrypto();return cryptoMeta}
+async function saveCryptoMeta(meta){
+ cryptoMeta=meta;
+ if(fb&&user)await fb.fs.setDoc(fb.fs.doc(fb.db,'CardGameManager',user.uid),{crypto:meta},{merge:true});
+ else try{localStorage.cg_crypto=JSON.stringify(meta)}catch(e){}
+ renderCrypto()}
+function renderCrypto(){
+ const el=$('cryptoState');if(!el)return;
+ el.textContent=cryptoKey?'Cifrado desbloqueado. Todo mazo que guardes subirá cifrado a Firebase.':
+  cryptoMeta?'Cifrado bloqueado. Escribe tu frase de cifrado para ver y guardar mazos.':
+  'Aún no hay frase de cifrado. Elige una y repítela para crearla; con ella se cifrarán tus mazos.'}
+async function unlockCrypto(){
+ const pass=$('passphrase').value,pass2=$('passphrase2').value;
+ if(pass.length<12)return say('La frase de cifrado debe tener al menos 12 caracteres.');
+ try{
+  await loadCryptoMeta();
+  if(!cryptoMeta){
+   if(pass!==pass2)return say('Repite la frase de cifrado para crearla. Deben coincidir.');
+   const salt=b64(crypto.getRandomValues(new Uint8Array(16)));
+   const key=await deriveKey(pass,salt);
+   const verifier=await encryptText(key,'CardGameManager');
+   await saveCryptoMeta({v:1,kdf:'PBKDF2-SHA256',iterations:600000,salt,verifier});
+   cryptoKey=key;
+  }else{
+   const key=await deriveKey(pass,cryptoMeta.salt);
+   if(await decryptText(key,cryptoMeta.verifier)!=='CardGameManager')throw Error('frase');
+   cryptoKey=key;
+  }
+  $('passphrase').value='';$('passphrase2').value='';
+  renderCrypto();say('Cifrado desbloqueado.');await refreshSaved();
+ }catch(e){cryptoKey=null;renderCrypto();say('No pude desbloquear el cifrado. Revisa la frase.')}}
+function lockCrypto(){cryptoKey=null;renderCrypto();refreshSaved();say('Cifrado bloqueado.')}
+async function encryptDeck(row){
+ if(!cryptoKey)throw Error('Desbloquea el cifrado antes de guardar.');
+ const box=await encryptText(cryptoKey,JSON.stringify(row));
+ return {v:1,iv:box.iv,data:box.data}}
+async function decryptDeck(d){
+ if(d.decklist)return {...d,legacy:true};
+ if(!cryptoKey)return {...d,name:'Mazo cifrado',format:'',locked:true};
+ try{return {...d,...JSON.parse(await decryptText(cryptoKey,d))}}
+ catch(e){return {...d,name:'Mazo cifrado',format:'',locked:true}}}
+function renderAuth(){
+ const state=$('authState'),form=$('authForm'),actions=$('authActions');
+ if(!cloudConfigured()){
+  state.textContent='Modo local: falta pegar la apiKey de Firebase en config.js. Tus mazos se guardan solo en este navegador.';
+  form.hidden=true;actions.hidden=true;return}
+ form.hidden=Boolean(user);actions.hidden=!user;
+ state.textContent=user?'Sesión iniciada como '+(user.email||'usuario')+'. Tus mazos se guardan en tu cuenta.':'Entra para guardar tus mazos en tu cuenta y verlos en cualquier dispositivo.'}
+function renderSaved(){
+ const box=$('savedDecks');
+ if(!saved.length){box.innerHTML='<p class="muted">Todavía no hay mazos guardados.</p>';return}
+ box.innerHTML=saved.map(d=>`<div class="saved"><b>${esc(d.name||'Mazo cifrado')}</b><span class="muted">${d.locked?'bloqueado':esc(d.format||'')}${d.updated_at?' · '+new Date(d.updated_at).toLocaleDateString('es-ES'):''}</span>${d.locked?'':`<button onclick="openSaved('${d.id}')">Abrir</button>`}<button onclick="deleteSaved('${d.id}')">Borrar</button></div>`).join('')}
+async function refreshSaved(){
+ if(fb&&user){
+  try{
+   const {collection,getDocs,query,orderBy}=fb.fs;
+   const q=query(collection(fb.db,'CardGameManager',user.uid,'Mazos'),orderBy('updatedAt','desc'));
+   const snap=await getDocs(q);
+   saved=await Promise.all(snap.docs.map(async d=>decryptDeck({id:d.id,...d.data(),updated_at:d.data().updatedAt?.toDate?.().toISOString()})));
+  }catch(e){say('No pude cargar tus mazos: '+e.message);saved=[]}
+ }else saved=await Promise.all(localDecks().map(decryptDeck));
+ renderSaved()}
+async function initAuth(){
+ renderAuth();await loadCryptoMeta();await refreshSaved();
+ if(!cloudConfigured())return;
+ try{
+  const base='https://www.gstatic.com/firebasejs/10.12.0/';
+  const [{initializeApp},authMod,fs]=await Promise.all([
+   import(base+'firebase-app.js'),import(base+'firebase-auth.js'),import(base+'firebase-firestore.js')]);
+  const app=initializeApp(cfg.firebase);
+  fb={auth:authMod.getAuth(app),db:fs.getFirestore(app),authMod,fs};
+  authMod.onAuthStateChanged(fb.auth,async u=>{user=u;currentDeckId=null;cryptoKey=null;renderAuth();await loadCryptoMeta();await refreshSaved()});
+ }catch(e){say('No pude conectar con Firebase: '+e.message)}}
+function authError(e){
+ const m={'auth/invalid-credential':'correo o contraseña incorrectos.','auth/email-already-in-use':'ese correo ya tiene cuenta. Entra en vez de crearla.','auth/weak-password':'la contraseña es demasiado débil.','auth/invalid-email':'el correo no es válido.','auth/operation-not-allowed':'ese método de acceso no está activado en Firebase Authentication.','auth/unauthorized-domain':'este dominio no está autorizado en Firebase Authentication.','auth/popup-closed-by-user':'cerraste la ventana de acceso.'};
+ return m[e.code]||e.message}
+async function signIn(){
+ if(!fb)return say('Firebase aún no está configurado.');
+ try{await fb.authMod.signInWithEmailAndPassword(fb.auth,$('email').value.trim(),$('password').value);say('Sesión iniciada.')}
+ catch(e){say('No pude entrar: '+authError(e))}}
+async function signUp(){
+ if(!fb)return say('Firebase aún no está configurado.');
+ try{await fb.authMod.createUserWithEmailAndPassword(fb.auth,$('email').value.trim(),$('password').value);say('Cuenta creada y sesión iniciada.')}
+ catch(e){say('No pude crear la cuenta: '+authError(e))}}
+async function oauth(provider){
+ if(!fb)return say('Firebase aún no está configurado.');
+ try{await fb.authMod.signInWithPopup(fb.auth,new fb.authMod.GoogleAuthProvider());say('Sesión iniciada.')}
+ catch(e){say('No pude entrar con Google: '+authError(e))}}
+async function signOut(){if(fb)await fb.authMod.signOut(fb.auth);user=null;currentDeckId=null;cryptoKey=null;renderAuth();await loadCryptoMeta();await refreshSaved();say('Sesión cerrada y cifrado bloqueado.')}
+function currentDecklist(){return deck.length?list():$('txt').value.trim()}
+async function saveDeck(asNew){
+ const decklist=currentDecklist();
+ if(!decklist)return say('Carga o pega un mazo antes de guardarlo.');
+ const row={name:$('deckName').value.trim()||'Mazo sin nombre',format:$('fmt').value,decklist};
+ if(!cryptoKey)return say('Desbloquea el cifrado antes de guardar. Así el mazo nunca sube en claro.');
+ let enc;try{enc=await encryptDeck(row)}catch(e){return say(e.message)}
+ if(fb&&user){
+  try{
+   const {collection,doc,addDoc,updateDoc,serverTimestamp}=fb.fs;
+   const col=collection(fb.db,'CardGameManager',user.uid,'Mazos');
+   if(currentDeckId&&!asNew&&!String(currentDeckId).startsWith('local-')){
+    await updateDoc(doc(col,currentDeckId),{...enc,updatedAt:serverTimestamp()});
+   }else{
+    const ref=await addDoc(col,{...enc,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+    currentDeckId=ref.id;
+   }
+  }catch(e){return say('No pude guardar el mazo: '+e.message)}
+  say('Mazo guardado en tu cuenta: '+row.name);
+ }else{
+  const rows=localDecks();const now=new Date().toISOString();
+  if(currentDeckId&&!asNew&&String(currentDeckId).startsWith('local-')){
+   const i=rows.findIndex(d=>d.id==currentDeckId);
+   if(i>=0)rows[i]={id:rows[i].id,...enc,updated_at:now};
+   else{currentDeckId='local-'+Date.now();rows.unshift({id:currentDeckId,...enc,updated_at:now})}
+  }else{
+   currentDeckId='local-'+Date.now();rows.unshift({id:currentDeckId,...enc,updated_at:now});
+  }
+  setLocalDecks(rows);
+  say(cloudConfigured()?'Mazo guardado en este navegador. Entra para guardarlo en tu cuenta.':'Mazo guardado en este navegador: '+row.name);
+ }
+  await refreshSaved()}
+async function openSaved(id){
+ const d=saved.find(x=>x.id==id);if(!d||d.locked)return say('Desbloquea el cifrado para abrir este mazo.');
+ currentDeckId=d.id;$('deckName').value=d.name;$('fmt').value=d.format;$('url').value='';$('txt').value=d.decklist;
+ say('Abriendo '+d.name+'…');await load()}
+async function deleteSaved(id){
+ const d=saved.find(x=>x.id==id);if(!d||!confirm('¿Borrar este mazo cifrado?'))return;
+ if(fb&&user&&!String(id).startsWith('local-')){
+  try{await fb.fs.deleteDoc(fb.fs.doc(fb.db,'CardGameManager',user.uid,'Mazos',id))}
+  catch(e){return say('No pude borrar el mazo: '+e.message)}
+ }else setLocalDecks(localDecks().filter(x=>x.id!=id));
+ if(currentDeckId==id)currentDeckId=null;
+ say('Mazo borrado.');await refreshSaved()}
+function newDeck(){
+ currentDeckId=null;deck=[];G=null;$('deckName').value='';$('url').value='';$('txt').value='';
+ $('nav').innerHTML='';$('view').innerHTML='';
+ try{localStorage.removeItem('mazo');localStorage.removeItem('mazoNombre');localStorage.removeItem('mazoFormato')}catch(e){}
+ say('Mazo nuevo. Pega una lista o importa un enlace.')}
 
 async function fromUrl(u){
  let m;
@@ -137,8 +333,8 @@ function cards(){return `<div class="row"><input id="new" placeholder="Añadir c
  deck.map((c,i)=>[c,i]).filter(([c])=>(name(c)+c.name+c.type_line+txt(c)).toLowerCase().includes(flt.toLowerCase())).sort((a,b)=>a[0].cmc-b[0].cmc).map(([c,i])=>`<div>${card(c,`<b>${c.q}×${c.cmd?' ★':''}</b>`)}<button onclick="del(${i})">Quitar</button> <button onclick="swap(${i})">Sustitutos</button> <button title="Marcar comandante" onclick="deck[${i}].cmd=!deck[${i}].cmd;G=null;render()">★</button></div>`).join('')}</div>`}
 function render(){if(!deck.length)return;
  $('nav').innerHTML=['Cartas','Análisis','Probar'].map(t=>`<button class="${t==tab?'on':''}" onclick="tab='${t}';render()">${t}</button>`).join('')+`<span>${total()} cartas</span>`;
- $('view').innerHTML=tab=='Cartas'?cards():tab=='Análisis'?analysis():table();
- try{localStorage.mazo=list()}catch(e){}}
+ $('view').innerHTML=tab=='Cartas'?cards():tab=='Análisis'?analysis():table()}
 $('fmt').onchange=()=>{G=null;render()};
-try{$('txt').value=localStorage.mazo||''}catch(e){}
+try{localStorage.removeItem('mazo');localStorage.removeItem('mazoNombre');localStorage.removeItem('mazoFormato')}catch(e){} // sin copia en claro del mazo actual
+initAuth();
 </script></body></html>
