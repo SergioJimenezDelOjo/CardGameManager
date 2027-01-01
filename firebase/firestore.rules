@@ -1,0 +1,47 @@
+rules_version = '2';
+
+// Reglas para CardGameManager dentro del proyecto Firebase dam-calendario.
+//
+// IMPORTANTE: no sustituyas tus reglas actuales por este archivo sin más,
+// porque tus otras páginas usan las rutas Clase/... y Codigo/... sin
+// Firebase Authentication. Añade solo los bloques CardGameManager a tus
+// reglas actuales, dentro de:
+//   match /databases/{database}/documents { ... }
+//
+// Los mazos se cifran en el navegador (AES-GCM) antes de subir. En Firestore
+// solo quedan el texto cifrado, el IV y las fechas: ni el nombre del mazo,
+// ni el formato, ni la lista de cartas van en claro. La frase de cifrado y
+// la clave nunca salen del navegador; solo se guarda la sal y un verificador
+// cifrado para comprobar la frase.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /CardGameManager/{userId} {
+      allow read: if request.auth != null
+        && request.auth.uid == userId;
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['crypto'])
+        && request.resource.data.crypto.v == 1
+        && request.resource.data.crypto.salt is string
+        && request.resource.data.crypto.verifier.iv is string
+        && request.resource.data.crypto.verifier.data is string;
+      allow delete: if false;
+
+      match /Mazos/{deckId} {
+        allow read, delete: if request.auth != null
+          && request.auth.uid == userId;
+        allow create, update: if request.auth != null
+          && request.auth.uid == userId
+          && request.resource.data.keys()
+            .hasOnly(['v', 'iv', 'data', 'createdAt', 'updatedAt'])
+          && request.resource.data.v == 1
+          && request.resource.data.iv is string
+          && request.resource.data.iv.size() <= 64
+          && request.resource.data.data is string
+          && request.resource.data.data.size() >= 1
+          && request.resource.data.data.size() <= 200000;
+      }
+    }
+  }
+}
